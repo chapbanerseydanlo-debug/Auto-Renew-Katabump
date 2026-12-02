@@ -162,6 +162,27 @@ class KatabumpAutoRenew:
         except TimeoutException:
             logger.warning("⚠️ 10 秒内未找到 Altcha 复选框")
             
+    def _read_expiry_text(self, timeout=15):
+        """读取 Expiry 日期：先按标签定位，失败则全页正则扫描 yyyy-mm-dd"""
+        try:
+            el = WebDriverWait(self.driver, timeout).until(
+                EC.presence_of_element_located((By.XPATH,
+                    "//div[contains(text(), 'Expiry') or contains(text(), 'Expiration') or contains(text(), 'Expire')]/following-sibling::div"))
+            )
+            txt = el.text.strip()
+            if txt:
+                return txt
+        except Exception:
+            pass
+        try:
+            body = self.driver.find_element(By.TAG_NAME, "body").text
+            matches = re.findall(r"\d{4}-\d{2}-\d{2}|\d{4}/\d{2}/\d{2}", body)
+            if matches:
+                return matches[-1]
+        except Exception:
+            pass
+        return ""
+
     def process(self):
         logger.info(f"🚀 开始登录账号: {self.masked_user}")
         self.driver.get("https://dashboard.katabump.com/auth/login")
@@ -188,21 +209,38 @@ class KatabumpAutoRenew:
 
         # --- 第三步： Manage Server ---
         logger.info(f"🎯 {self.masked_user} - 进入服务器详情页...")
+        before_handles = set(self.driver.window_handles)
         manage_btn = WebDriverWait(self.driver, 30).until(
-            EC.element_to_be_clickable((By.XPATH, "//a[contains(text(), 'See')]"))
+            EC.element_to_be_clickable((By.XPATH,
+                "//a[contains(text(), 'See')] | //a[contains(@href, 'servers/edit')]"))
         )
-        self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", manage_btn)
+        try:
+            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", manage_btn)
+        except Exception:
+            logger.warning("⚠️ scrollIntoView 失败，跳过滚动")
         sleep(1000 + random.random() * 1000)
-        self.driver.execute_script("arguments[0].click();", manage_btn)
+        try:
+            self.driver.execute_script("arguments[0].click();", manage_btn)
+        except Exception:
+            logger.warning("⚠️ JS 点击失败，改用原生点击")
+            manage_btn.click()
         human_delay()
+
+        # 若 "See" 在新标签页打开，切换过去
+        try:
+            new_handles = [h for h in self.driver.window_handles if h not in before_handles]
+            if new_handles:
+                self.driver.switch_to.window(new_handles[-1])
+                logger.info("🪟 检测到新标签页，已切换")
+                sleep(2000 + random.random() * 1000)
+        except Exception:
+            pass
  # =========== 🔹 新增：检查续期日期逻辑 🔹 ===========
         logger.info(f"📅 {self.masked_user} - 检查是否到达续期日期...")
         try:
-            # 定位 Expiry 日期元素（匹配你提供的 HTML 结构）
-            expiry_element = WebDriverWait(self.driver, 15).until(
-                EC.presence_of_element_located((By.XPATH, "//div[contains(text(), 'Expiry')]/following-sibling::div"))
-            )
-            expiry_text = expiry_element.text.strip()
+            expiry_text = self._read_expiry_text(15)
+            if not expiry_text:
+                raise Exception("未找到到期日期")
             logger.info(f"⌛ {self.masked_user} - 页面显示到期时间: {expiry_text}")
             
             # 解析日期（支持多种常见格式）
@@ -245,17 +283,18 @@ class KatabumpAutoRenew:
         logger.info(f"🔄 {self.masked_user} - 准备续期流程...")
         initial_expiry = ""
         try:
-            initial_expiry_element = WebDriverWait(self.driver, 10).until(
-                EC.presence_of_element_located((By.XPATH, "//div[contains(text(), 'Expiry')]/following-sibling::div"))
-            )
-            initial_expiry = initial_expiry_element.text.strip()
-            logger.info(f"⌛ {self.masked_user} - 当前到期时间: {initial_expiry}")
+            initial_expiry = self._read_expiry_text(10)
+            if initial_expiry:
+                logger.info(f"⌛ {self.masked_user} - 当前到期时间: {initial_expiry}")
+            else:
+                logger.warning(f"⚠️ {self.masked_user} - 无法读取初始时间")
         except Exception:
             logger.warning(f"⚠️ {self.masked_user} - 无法读取初始时间")
 
         try:
             renew_trigger = WebDriverWait(self.driver, 15).until(
-                EC.element_to_be_clickable((By.XPATH, "//button[contains(text(), 'Renew')]"))
+                EC.element_to_be_clickable((By.XPATH,
+                    "//button[contains(text(), 'Renew')] | //a[contains(text(), 'Renew')]"))
             )
             self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", renew_trigger)
             self.driver.execute_script("arguments[0].click();", renew_trigger)
@@ -289,8 +328,7 @@ class KatabumpAutoRenew:
                 logger.warning(f"⚠️ {self.masked_user} - 续期失败: {alertmsg}")
                 return False, f"⏳ {self.masked_user}\n⚠️ 续期失败: {alertmsg}"
             
-            final_expiry_element = self.driver.find_element(By.XPATH, "//div[contains(text(), 'Expiry')]/following-sibling::div")
-            final_expiry = final_expiry_element.text.strip()
+            final_expiry = self._read_expiry_text(8)
             logger.info(f"✅ {self.masked_user} - 续期后到期时间: {final_expiry}")
 
             if final_expiry != initial_expiry and len(final_expiry) > 0:
