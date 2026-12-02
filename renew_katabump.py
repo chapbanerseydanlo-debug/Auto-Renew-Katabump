@@ -222,8 +222,10 @@ class KatabumpAutoRenew:
             # 如果无法解析日期，记录警告但继续执行（避免误杀）
             if expiry_date is None:
                 logger.warning(f"⚠️ {self.masked_user} - 无法解析日期格式 '{expiry_text}'，继续执行续期流程")
-            # 如果到期日不是今天，跳过续期并发送通知
-            elif expiry_date != today:
+            # 如果到期日距今超过 1 天（续期窗口未开）或已过期，跳过续期
+            # KataBump 在到期前 1 天就开放续期（例如到期 12-04，12-03 即可续期）
+            # 因此到期日是今天或明天时都执行续期，确保不会错过窗口
+            elif expiry_date > today + timedelta(days=1) or expiry_date < today:
                 days_diff = (expiry_date - today).days
                 if days_diff > 0:
                     notice = f"⏰ {self.masked_user}\n📅 未到续期时间，到期日: {expiry_text}\n🔄 剩余 {days_diff} 天"
