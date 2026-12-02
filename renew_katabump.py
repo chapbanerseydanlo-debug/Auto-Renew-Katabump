@@ -183,6 +183,25 @@ class KatabumpAutoRenew:
             pass
         return ""
 
+    def _dump_debug(self, context):
+        """失败时转储页面诊断信息，便于远程排查"""
+        try:
+            url = self.driver.current_url
+            title = self.driver.title
+            logger.error(f"🔍 DEBUG[{context}] URL: {url} | Title: {title}")
+            body = self.driver.find_element(By.TAG_NAME, "body").text
+            snippet = re.sub(r"\s+", " ", body)[:600]
+            logger.error(f"🔍 DEBUG[{context}] 页面文本前600字: {snippet}")
+            hrefs = []
+            for a in self.driver.find_elements(By.TAG_NAME, "a"):
+                h = a.get_attribute("href") or ""
+                t = (a.text or "").strip()
+                if h and ("/server" in h or "edit" in h or "voir" in t.lower() or "see" in t.lower()):
+                    hrefs.append(f"'{t}' -> {h}")
+            logger.error(f"🔍 DEBUG[{context}] 相关链接: {hrefs[:10]}")
+        except Exception as de:
+            logger.error(f"🔍 DEBUG 获取失败: {de}")
+
     def process(self):
         logger.info(f"🚀 开始登录账号: {self.masked_user}")
         self.driver.get("https://dashboard.katabump.com/auth/login")
@@ -207,23 +226,37 @@ class KatabumpAutoRenew:
         self.driver.find_element(By.CSS_SELECTOR, 'button[type="submit"]').click()
         human_delay()
 
+        # --- 登录结果校验 ---
+        try:
+            cur = self.driver.current_url
+            if "auth/login" in cur:
+                self._dump_debug("登录后仍在登录页")
+                raise Exception("登录未成功：仍停留在登录页。请检查 ACCOUNTS 里的邮箱/密码是否正确（注意密码中若含英文逗号会导致解析错误）")
+            logger.info(f"✅ {self.masked_user} - 登录成功，当前页面: {cur}")
+        except Exception:
+            raise
+
         # --- 第三步： Manage Server ---
         logger.info(f"🎯 {self.masked_user} - 进入服务器详情页...")
         before_handles = set(self.driver.window_handles)
-        manage_btn = WebDriverWait(self.driver, 30).until(
-            EC.element_to_be_clickable((By.XPATH,
-                "//a[contains(text(), 'See')] | //a[contains(@href, 'servers/edit')]"))
-        )
         try:
-            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", manage_btn)
+            manage_btn = WebDriverWait(self.driver, 30).until(
+                EC.element_to_be_clickable((By.XPATH,
+                    "//a[contains(text(), 'See')] | //a[contains(text(), 'Voir')] | //button[contains(text(), 'See')] | //button[contains(text(), 'Voir')] | //a[contains(@href, 'servers/edit')] | //a[contains(@href, '/servers/')]"))
+            )
+            try:
+                self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", manage_btn)
+            except Exception:
+                logger.warning("⚠️ scrollIntoView 失败，跳过滚动")
+            sleep(1000 + random.random() * 1000)
+            try:
+                self.driver.execute_script("arguments[0].click();", manage_btn)
+            except Exception:
+                logger.warning("⚠️ JS 点击失败，改用原生点击")
+                manage_btn.click()
         except Exception:
-            logger.warning("⚠️ scrollIntoView 失败，跳过滚动")
-        sleep(1000 + random.random() * 1000)
-        try:
-            self.driver.execute_script("arguments[0].click();", manage_btn)
-        except Exception:
-            logger.warning("⚠️ JS 点击失败，改用原生点击")
-            manage_btn.click()
+            self._dump_debug("进入服务器页")
+            raise
         human_delay()
 
         # 若 "See" 在新标签页打开，切换过去
@@ -300,6 +333,7 @@ class KatabumpAutoRenew:
             self.driver.execute_script("arguments[0].click();", renew_trigger)
             logger.info(f"📑 {self.masked_user} - 已打开 Renew 弹窗")
         except Exception as e:
+            self._dump_debug("Renew 按钮")
             raise Exception(f"无法打开弹窗: {e}")
         sleep(2000 + random.random() * 1000)
 
@@ -409,9 +443,11 @@ class MultiManager:
         summary += "\n\n".join([r['message'] for r in results])
         send_telegram(summary, last_screenshot)
 
-        if last_screenshot and os.path.exists(last_screenshot):
+        if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID and last_screenshot and os.path.exists(last_screenshot):
             import glob
             for f in glob.glob("error-*.png"): os.remove(f)
+        else:
+            logger.info("📸 失败截图保留在本目录，可在 Actions Artifacts 中下载: error-*.png")
         logger.info("\n✅ 所有账号处理完成！")
 
 if __name__ == "__main__":
